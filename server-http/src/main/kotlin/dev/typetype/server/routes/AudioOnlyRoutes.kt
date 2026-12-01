@@ -88,6 +88,13 @@ internal fun Route.audioOnlySourceRoutes(
             ?: return@head
         call.respondAudioOnlyHead(result, proxyService)
     }
+    get("/streams/audio-only/hls") {
+        val rawToken = call.request.queryParameters["token"]
+            ?: return@get call.respond(HttpStatusCode.BadRequest, ErrorResponse("Missing 'token' parameter"))
+        val source = call.resolveAudioOnlySource(tokenService, streamService, youtubeSessionStreamInfo)
+            ?: return@get
+        call.respondAudioOnlyHls(rawToken, source, proxyService)
+    }
     get("/streams/audio-only/source") {
         val source = call.resolveAudioOnlySource(tokenService, streamService, youtubeSessionStreamInfo)
             ?: return@get

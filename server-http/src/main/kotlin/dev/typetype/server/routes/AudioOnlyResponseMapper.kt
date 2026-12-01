@@ -1,13 +1,23 @@
 package dev.typetype.server.routes
 
 import dev.typetype.server.models.AudioOnlyStreamResponse
+import dev.typetype.server.models.AudioStreamItem
 import dev.typetype.server.models.ExtractionResult
 import dev.typetype.server.services.AudioOnlyMediaTokenService
 import dev.typetype.server.services.AudioOnlyStreamKind
 import dev.typetype.server.services.AudioOnlyStreamSelection
 import dev.typetype.server.services.PublicHlsManifestTokenService
+import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+
+internal fun isBilibiliHost(url: String): Boolean {
+    val host = runCatching { URI(url).host?.lowercase() }.getOrNull() ?: return false
+    return host == "bilibili.com" || host.endsWith(".bilibili.com") || host == "b23.tv" || host.endsWith(".b23.tv")
+}
+
+internal fun isSegmentedBilibiliAudio(url: String, stream: AudioStreamItem): Boolean =
+    isBilibiliHost(url) && stream.initEnd > 0L && stream.indexEnd > stream.indexStart && stream.indexStart > stream.initEnd
 
 internal fun AudioOnlyStreamSelection.toResponse(
     tokenService: AudioOnlyMediaTokenService,
@@ -18,26 +28,30 @@ internal fun AudioOnlyStreamSelection.toResponse(
     preferredLocale: String?,
 ): ExtractionResult<AudioOnlyStreamResponse> {
     val token = tokenService.createToken(userId, url, preferOriginal, preferredLocale, stream.itag, stream.audioTrackId)
-    val src = when (kind) {
-        AudioOnlyStreamKind.Progressive -> "/streams/audio-only/source?token=${encode(token)}"
-        AudioOnlyStreamKind.Hls -> hlsTokenService?.createPath(stream.url)
+    val segmentedBilibili = kind == AudioOnlyStreamKind.Progressive && isSegmentedBilibiliAudio(url, stream)
+    val src = when {
+        segmentedBilibili -> "/streams/audio-only/hls?token=${encode(token)}"
+        kind == AudioOnlyStreamKind.Progressive -> "/streams/audio-only/source?token=${encode(token)}"
+        kind == AudioOnlyStreamKind.Hls -> hlsTokenService?.createPath(stream.url)
             ?: return ExtractionResult.Failure("No audio-only stream is available", "no_playable_streams")
-        AudioOnlyStreamKind.Dash -> stream.manifestUrl?.let { audioOnlyDashManifest(it) }
+        kind == AudioOnlyStreamKind.Dash -> stream.manifestUrl?.let { audioOnlyDashManifest(it) }
             ?: return ExtractionResult.Failure("No audio-only stream is available", "no_playable_streams")
-        AudioOnlyStreamKind.SabrHls -> stream.manifestUrl?.let { audioOnlySabrHlsManifest(it, token) }
+        kind == AudioOnlyStreamKind.SabrHls -> stream.manifestUrl?.let { audioOnlySabrHlsManifest(it, token) }
             ?: return ExtractionResult.Failure("No audio-only stream is available", "no_playable_streams")
+        else -> return ExtractionResult.Failure("No audio-only stream is available", "no_playable_streams")
     }
     return ExtractionResult.Success(AudioOnlyStreamResponse(
         src = src,
-        kind = kind.apiValue,
-        mimeType = when (kind) {
-            AudioOnlyStreamKind.Hls, AudioOnlyStreamKind.SabrHls -> HLS_MIME_TYPE
-            AudioOnlyStreamKind.Dash -> DASH_MIME_TYPE
-            AudioOnlyStreamKind.Progressive -> stream.mimeType
+        kind = if (segmentedBilibili) AudioOnlyStreamKind.Hls.apiValue else kind.apiValue,
+        mimeType = when {
+            segmentedBilibili -> HLS_MIME_TYPE
+            kind == AudioOnlyStreamKind.Hls || kind == AudioOnlyStreamKind.SabrHls -> HLS_MIME_TYPE
+            kind == AudioOnlyStreamKind.Dash -> DASH_MIME_TYPE
+            else -> stream.mimeType
         },
         codec = stream.codec,
         bitrate = stream.bitrate,
-        contentLength = stream.contentLength.takeIf { kind == AudioOnlyStreamKind.Progressive && it > 0 },
+        contentLength = stream.contentLength.takeIf { !segmentedBilibili && kind == AudioOnlyStreamKind.Progressive && it > 0 },
         duration = response.duration.takeIf { it > 0 },
     ))
 }

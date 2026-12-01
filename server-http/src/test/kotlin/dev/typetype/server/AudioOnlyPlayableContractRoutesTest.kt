@@ -74,7 +74,11 @@ class AudioOnlyPlayableContractRoutesTest {
 
     @Test
     fun `GET audio-only does not probe Bilibili progressive streams`() = testApplication {
-        val audio = testAudioStream(url = BILIBILI_AUDIO_URL, bitrate = 128, itag = 30232)
+        val audio = testAudioStream(url = BILIBILI_AUDIO_URL, bitrate = 128, itag = 30232).copy(
+            initEnd = 0L,
+            indexStart = 0L,
+            indexEnd = 0L,
+        )
         coEvery { streamService.getStreamInfo(any()) } returns ExtractionResult.Success(
             testStreamResponse(audioStreams = listOf(audio))
         )
@@ -84,6 +88,25 @@ class AudioOnlyPlayableContractRoutesTest {
 
         assertEquals(HttpStatusCode.OK, response.status)
         assertTrue(response.bodyAsText().contains("\"kind\":\"progressive\""))
+        coVerify(exactly = 0) { proxyService.pipe(any(), any(), any()) }
+    }
+
+    @Test
+    fun `GET audio-only serves segmented Bilibili audio as an HLS playlist without probing`() = testApplication {
+        val audio = testAudioStream(url = BILIBILI_AUDIO_URL, bitrate = 128, itag = 30232)
+        coEvery { streamService.getStreamInfo(any()) } returns ExtractionResult.Success(
+            testStreamResponse(audioStreams = listOf(audio))
+        )
+        installFullApp()
+
+        val response = client.get("/streams/audio-only?url=https://www.bilibili.com/video/BV1test")
+        val body = response.bodyAsText()
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertTrue(body.contains("\"kind\":\"hls\""))
+        assertTrue(body.contains("\"mimeType\":\"application/vnd.apple.mpegurl\""))
+        assertTrue(body.contains("\"src\":\"/streams/audio-only/hls?token="))
+        assertTrue(body.contains("\"contentLength\":null"))
         coVerify(exactly = 0) { proxyService.pipe(any(), any(), any()) }
     }
 
